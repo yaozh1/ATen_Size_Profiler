@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import traceback
+from collections.abc import Iterable
 from typing import Any
 
 from torch.utils._python_dispatch import TorchDispatchMode
@@ -84,6 +85,11 @@ def _compute_op_info(func: Any) -> _OpInfo:
     return op_name, excluded_arg_indices, excluded_kwargs
 
 
+def op_name_matches(selector: str, op_name: str) -> bool:
+    """Return True if ``selector`` (``aten.mm``/``aten.mm.default``) matches."""
+    return selector == op_name or selector == op_name.rpartition(".")[0]
+
+
 class AtenSizeMode(TorchDispatchMode):
     supports_higher_order_operators = True
 
@@ -100,6 +106,7 @@ class AtenSizeMode(TorchDispatchMode):
         record_stack: bool = False,
         record_scalar_args: bool = True,
         record_memory_format: bool = False,
+        ops: Iterable[str] = (),
     ) -> None:
         super().__init__()
         self.collector = collector if collector is not None else AtenCollector()
@@ -109,6 +116,29 @@ class AtenSizeMode(TorchDispatchMode):
         self.record_scalar_args = record_scalar_args
         self.record_memory_format = record_memory_format
         self.current_iteration: int | None = None
+        self.ops = tuple(ops)
+        # Entries of ``ops`` that selected at least one dispatched operator.
+        self.matched_ops: set[str] = set()
+        self._op_selected: dict[str, bool] = {}
+
+    @property
+    def unmatched_ops(self) -> list[str]:
+        return [name for name in self.ops if name not in self.matched_ops]
+
+    def _is_selected(self, op_name: str) -> bool:
+        if not self.ops:
+            return True
+        try:
+            return self._op_selected[op_name]
+        except KeyError:
+            pass
+        matched = [
+            name for name in self.ops if op_name_matches(name, op_name)
+        ]
+        self.matched_ops.update(matched)
+        selected = bool(matched)
+        self._op_selected[op_name] = selected
+        return selected
 
     @property
     def calls(self) -> list[CallRecord]:
@@ -135,6 +165,8 @@ class AtenSizeMode(TorchDispatchMode):
         if op_info is None:
             return func(*args, **actual_kwargs)
         op_name, excluded_arg_indices, excluded_kwargs = op_info
+        if self.ops and not self._is_selected(op_name):
+            return func(*args, **actual_kwargs)
 
         inputs = collect_input_tensors(
             args,

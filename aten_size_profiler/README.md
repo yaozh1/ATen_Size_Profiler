@@ -69,6 +69,13 @@ export ATEN_SIZE_PROFILER_ITERATION_MODE=optimizer_step
 export ATEN_SIZE_PROFILER_RECORD_MEMORY_FORMAT=true
 ```
 
+只关心部分算子时增加（逗号分隔，多个算子写在同一变量里）：
+
+```bash
+# aten.mm 匹配该算子的所有 overload；aten.mm.default 只匹配该 overload
+export ATEN_SIZE_PROFILER_OPS=aten.mm,aten.index_select.default
+```
+
 4. 分布式训练用法：
 
 单机多卡 DDP：
@@ -124,6 +131,7 @@ aten_size_profiler.stop_profiler(export=False)  # 停止且不导出
 | `ATEN_SIZE_PROFILER_RECORD_STRIDE` | 是否记录 Tensor stride | `true` | `true` / `false` |
 | `ATEN_SIZE_PROFILER_RECORD_STACK` | 是否记录 Python 调用栈 | `false` | `true` / `false` |
 | `ATEN_SIZE_PROFILER_RECORD_MEMORY_FORMAT` | 是否采集 4D/5D Tensor 内存布局 | `false` | `true` / `false` |
+| `ATEN_SIZE_PROFILER_OPS` | 只采集指定 ATen 算子，逗号分隔；`aten.mm` 匹配所有 overload，`aten.mm.default` 只匹配该 overload | 未设置（采集全部算子） | `aten.mm`、`aten.mm.default,aten.index_select.default` |
 
 补充说明：
 
@@ -135,6 +143,11 @@ aten_size_profiler.stop_profiler(export=False)  # 停止且不导出
 - `OUTPUT_DIR` 为相对路径时按当前工作目录解析。`OUTPUT_FILENAME` 必须是
   不含目录、扩展名为 `.xlsx` 的文件名，`ITERATION_MODE` 只能是 `forward`
   或 `optimizer_step`，否则直接报 `ValueError`。
+- `OPS` 每项必须是 `aten.<算子>` 或 `aten.<算子>.<overload>` 形式，否则报
+  `ValueError`。不在列表中的算子直接执行、不记录，等于提前过滤，可降低
+  持续采集时的内存开销。运行结束时，从未匹配到任何算子的条目会发出
+  `RuntimeWarning`，并写入 `metadata.unmatched_ops`，常见原因是算子名写错
+  或目标 overload 名写错。
 - DDP 多进程运行时，Excel 文件名会自动添加 `_rank<N>` 后缀，防止不同 Rank
   的报表互相覆盖。
 
@@ -149,6 +162,9 @@ record_stride: true
 record_stack: false
 record_scalar_args: true
 record_memory_format: false
+ops:                    # 留空采集全部算子
+  - aten.mm
+  - aten.index_select.default
 ```
 
 ## 三、输出解释
@@ -265,6 +281,7 @@ tips：`input_memory_layouts` 仅对 4D/5D Tensor 判断连续性。`NCHW`/`NCDH
 | `iteration_phase` | 当前 iteration 状态 | `IterationController.status()["phase"]`；未配置状态机时为 `not configured` |
 | `local_rank` | 当前进程的本地 Rank | `RankInfo.local_rank`，通常来自 `LOCAL_RANK` 环境变量 |
 | `other_top_level_modules` | 识别到的其他顶层模块 | `sorted(IterationHooks.other_top_level_modules)` |
+| `ops` | 配置的目标算子列表 | `ProfilerConfig.ops`；为空表示采集全部算子 |
 | `output_file` | Excel 输出路径 | 导出器实际使用的文件路径 |
 | `parameterized_non_root_modules` | 包含参数的非根模块 | `sorted(IterationHooks.parameterized_non_root_modules)` |
 | `platform` | 操作系统及平台信息 | `platform.platform()` |
@@ -279,6 +296,7 @@ tips：`input_memory_layouts` 仅对 4D/5D Tensor 判断连续性。`NCHW`/`NCDH
 | `tool_version` | Profiler 工具版本 | `aten_size_profiler.__version__` |
 | `truncated_cells` | 超长单元格截断数量 | `_ExportStats.truncated_cells`，每截断一个单元格加 1 |
 | `truncated_sheets` | 发生截断的 Sheet | `_ExportStats.truncated_sheets`，记录涉及的 Sheet 并排序 |
+| `unmatched_ops` | 运行结束仍未匹配到任何算子的目标条目 | `AtenSizeMode.unmatched_ops`；未设置 `ops` 时为空 |
 | `world_size` | 分布式进程总数 | `RankInfo.world_size`，来自 `torch.distributed` 或环境变量 |
 
 ## 四、已知限制
@@ -329,7 +347,8 @@ tips：`input_memory_layouts` 仅对 4D/5D Tensor 判断连续性。`NCHW`/`NCDH
    放进模型内部。
 
 6. 只记录 `aten::` 命名空间的算子，`c10d` 等通信算子不进入报表。与默认值
-   相同的参数通常不会传到 dispatch 层，因此不记录。
+   相同的参数通常不会传到 dispatch 层，因此不记录。设置 `OPS` 后只记录
+   列表中的算子，其他算子连 Python 层的 shape 采集都不会进行。
 
 7. `logical_bytes` 是 numel × element_size，不代表实际显存占用，同一
    Tensor 多次传入会重复累加。

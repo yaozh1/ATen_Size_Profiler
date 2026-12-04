@@ -5,5 +5,8 @@ record_stride: true
 record_stack: false
 record_scalar_args: true
 record_memory_format: false
+# 只采集指定 ATen 算子，逗号分隔或 YAML 列表；留空采集全部算子。
+# aten.mm 匹配该算子的所有 overload，aten.mm.default 只匹配该 overload。
+ops: []
 iteration_mode: forward
 target_iter:

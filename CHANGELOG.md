@@ -1,5 +1,16 @@
 # 变更记录
 
+## 未发布
+
+### 新增
+
+- 新增配置 `ops`（默认空，采集全部 ATen 算子），支持 YAML 和逗号分隔的
+  环境变量 `ATEN_SIZE_PROFILER_OPS`。条目形如 `aten.mm`（匹配该算子的
+  所有 overload）或 `aten.mm.default`（只匹配该 overload），不在列表中的
+  算子直接执行、不记录。运行结束时从未匹配到算子的条目会发出
+  `RuntimeWarning`。
+- `metadata` 新增 `ops` 和 `unmatched_ops`。
+
 ## 0.2.2
 
 v0.2.1 之后的版本：新增内存布局记录，放宽 PyTorch 版本要求，修复与

@@ -5,7 +5,12 @@ ATen Size Profiler 采集 PyTorch Eager 模式下 ATen 算子的输入 Tensor
 Excel 报表，用于确定需要优先优化的算子和输入形状。模型代码只需
 `import aten_size_profiler`。
 
-当前版本：0.2.2（tag `v0.2.2`）。相比 0.2.1：
+当前版本：0.2.2（tag `v0.2.2`），开发分支新增以下未发布内容：
+
+- 新增 `ops`/`ATEN_SIZE_PROFILER_OPS`，只采集指定 ATen 算子，默认采集
+  全部算子。
+
+0.2.2 相比 0.2.1：
 
 - 新增 `record_memory_format`，可记录 4D/5D 输入的内存布局（NCHW/NHWC 等）。
 - PyTorch 最低版本由 2.13 降为 2.9。
@@ -87,6 +92,8 @@ python train.py
 - `optimizer_step` 模式下，step 之间的验证 forward 会计入下一个
   iteration，可用 `pause_profiler()`/`resume_profiler()` 排除。
 - 只记录 `aten::` 算子；采集有 Python 层开销，报表不适合用于计时分析。
+- 用 `ATEN_SIZE_PROFILER_OPS` 只采集部分算子时，未列出的算子不记录；写错
+  的条目在运行结束时发出 `RuntimeWarning` 并写入报表 metadata。
 
 完整说明见包内 README。
 

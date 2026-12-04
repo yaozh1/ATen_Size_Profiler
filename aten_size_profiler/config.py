@@ -29,6 +29,8 @@ class ProfilerConfig:
     config_file: Path | None = None
     # Appended last so positional ProfilerConfig(...) calls keep working.
     record_memory_format: bool = False
+    # Empty means every aten operator; see parse_ops for the name format.
+    ops: tuple[str, ...] = ()
 
     @property
     def output_path(self) -> Path:
@@ -66,6 +68,46 @@ def _parse_iteration_mode(value: Any) -> str:
             f"iteration_mode must be one of: {allowed}"
         )
     return iteration_mode
+
+
+def parse_ops(value: Any) -> tuple[str, ...]:
+    """Parse a list or comma-separated string of aten operator names.
+
+    ``aten.mm`` selects every overload of the operator and
+    ``aten.mm.default`` only that overload. Duplicates are dropped in order.
+    """
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        items = value.split(",")
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        raise ValueError(
+            "ops must be a list or a comma-separated string of aten operator "
+            "names"
+        )
+    names: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            raise ValueError(f"ops entries must be strings: {item!r}")
+        name = item.strip()
+        if not name:
+            continue
+        parts = name.split(".")
+        if (
+            parts[0] != "aten"
+            or len(parts) not in (2, 3)
+            or not all(parts)
+            or any(char.isspace() for char in name)
+        ):
+            raise ValueError(
+                f"ops entries must look like aten.mm or aten.mm.default: "
+                f"{name!r}"
+            )
+        if name not in names:
+            names.append(name)
+    return tuple(names)
 
 
 def validate_output_filename(value: Any) -> str:
@@ -141,6 +183,7 @@ def load_config(
         "record_memory_format": "ATEN_SIZE_PROFILER_RECORD_MEMORY_FORMAT",
         "target_iter": "ATEN_SIZE_PROFILER_TARGET_ITER",
         "iteration_mode": "ATEN_SIZE_PROFILER_ITERATION_MODE",
+        "ops": "ATEN_SIZE_PROFILER_OPS",
     }
     for key, environment_name in environment_overrides.items():
         if environment_name in environment:
@@ -175,4 +218,5 @@ def load_config(
             values.get("record_memory_format", False),
             "record_memory_format",
         ),
+        ops=parse_ops(values.get("ops")),
     )

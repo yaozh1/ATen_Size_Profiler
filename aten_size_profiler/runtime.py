@@ -100,6 +100,7 @@ def start_profiler(config: ProfilerConfig | None = None) -> AtenSizeMode:
         record_stack=profiler_config.record_stack,
         record_scalar_args=profiler_config.record_scalar_args,
         record_memory_format=profiler_config.record_memory_format,
+        ops=profiler_config.ops,
     )
     iteration_controller = None
     iteration_hooks = None
@@ -166,6 +167,8 @@ def _metadata_for_state(
         "record_stack": config.record_stack,
         "record_scalar_args": config.record_scalar_args,
         "record_memory_format": config.record_memory_format,
+        "ops": list(config.ops),
+        "unmatched_ops": state.mode.unmatched_ops,
         "global_rank": rank_info.rank,
         "world_size": rank_info.world_size,
         "local_rank": (
@@ -215,6 +218,15 @@ def stop_profiler(export: bool = True) -> Path | None:
                     RuntimeWarning,
                     stacklevel=2,
                 )
+        unmatched_ops = _state.mode.unmatched_ops
+        if _state.config.enabled and unmatched_ops:
+            warnings.warn(
+                "aten_size_profiler: these ops entries never matched a "
+                f"recorded operator: {', '.join(unmatched_ops)}. Check the "
+                "names (e.g. aten.mm or aten.mm.default).",
+                RuntimeWarning,
+                stacklevel=2,
+            )
 
     if (
         export
