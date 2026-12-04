@@ -19,6 +19,7 @@ CORE_CHECKS = [
     "examples/check_export.py",
     "examples/check_memory_layout.py",
     "examples/check_ops_filter.py",
+    "examples/check_crash_mode.py",
     "examples/check_auto.py",
     "examples/check_iteration.py",
     "examples/check_optimizer_lifecycle.py",

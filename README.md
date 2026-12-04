@@ -9,6 +9,10 @@ Excel 报表，用于确定需要优先优化的算子和输入形状。模型�
 
 - 新增 `ops`/`ATEN_SIZE_PROFILER_OPS`，只采集指定 ATen 算子，默认采集
   全部算子。
+- 新增崩溃现场模式（`ATEN_SIZE_PROFILER_CRASH_MODE`）：每次 ATen 调用
+  先落盘再执行，进程被算子打崩后用 `python -m
+  aten_size_profiler.crash_convert` 从 jsonl 定位出事算子并生成报表。
+  详见包内 README“崩溃现场模式”。
 
 0.2.2 相比 0.2.1：
 

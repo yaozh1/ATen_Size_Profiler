@@ -22,6 +22,8 @@ class TensorInfo:
     # Only set for 4D/5D inputs when record_memory_format is enabled; see
     # classify_memory_layout.
     memory_layout: str | None = None
+    # Offset into the storage; used by the crash trace, not the Excel report.
+    storage_offset: int | None = None
 
 
 @dataclass(frozen=True)
@@ -217,6 +219,7 @@ def _describe_tensor(
             stride = tuple(int(value) for value in tensor.stride())
         numel = int(tensor.numel())
         element_size = int(tensor.element_size())
+        storage_offset = int(tensor.storage_offset())
     except RuntimeError:
         return None
     # Classified separately so an unsupported is_contiguous() never drops a
@@ -234,6 +237,7 @@ def _describe_tensor(
         element_size=element_size,
         logical_bytes=numel * element_size,
         memory_layout=memory_layout,
+        storage_offset=storage_offset,
     )
 
 

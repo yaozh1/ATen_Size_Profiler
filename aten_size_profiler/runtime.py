@@ -18,6 +18,11 @@ from .config import (
     load_config,
     validate_output_filename,
 )
+from .crash_trace import (
+    CrashTraceWriter,
+    default_kernel_name,
+    environment_versions,
+)
 from .distributed import (
     RankInfo,
     get_rank_info,
@@ -43,6 +48,7 @@ class RuntimeState:
     output_path: Path | None = None
     iteration_controller: IterationController | None = None
     iteration_hooks: IterationHooks | None = None
+    crash_writer: CrashTraceWriter | None = None
 
 
 _state: RuntimeState | None = None
@@ -93,6 +99,28 @@ def start_profiler(config: ProfilerConfig | None = None) -> AtenSizeMode:
             f"iteration_mode must be one of: {allowed}"
         )
     validate_output_filename(profiler_config.output_filename)
+    crash_writer = None
+    if profiler_config.enabled and profiler_config.crash_mode:
+        crash_writer = CrashTraceWriter(
+            profiler_config.output_path,
+            synced=profiler_config.crash_sync,
+            kernel_name=(
+                profiler_config.crash_kernel_name.strip()
+                or default_kernel_name()
+            ),
+            metadata={
+                "versions": environment_versions(),
+                "ops": list(profiler_config.ops),
+                "target_iter": (
+                    profiler_config.target_iter
+                    if profiler_config.target_iter is not None
+                    else ""
+                ),
+                "record_stride": profiler_config.record_stride,
+                "record_scalar_args": profiler_config.record_scalar_args,
+            },
+            keep_all=profiler_config.crash_excel,
+        )
     mode = AtenSizeMode(
         collector=AtenCollector(),
         enabled=profiler_config.enabled,
@@ -101,6 +129,8 @@ def start_profiler(config: ProfilerConfig | None = None) -> AtenSizeMode:
         record_scalar_args=profiler_config.record_scalar_args,
         record_memory_format=profiler_config.record_memory_format,
         ops=profiler_config.ops,
+        crash_writer=crash_writer,
+        crash_collect_calls=profiler_config.crash_excel,
     )
     iteration_controller = None
     iteration_hooks = None
@@ -114,6 +144,9 @@ def start_profiler(config: ProfilerConfig | None = None) -> AtenSizeMode:
             mode,
             profiler_config.target_iter,
             profiler_config.iteration_mode,
+            clear_on_error=not (
+                profiler_config.crash_mode and profiler_config.crash_excel
+            ),
         )
         iteration_controller.initialize()
         iteration_hooks = IterationHooks(iteration_controller)
@@ -128,6 +161,7 @@ def start_profiler(config: ProfilerConfig | None = None) -> AtenSizeMode:
         mode_entered=mode_entered,
         iteration_controller=iteration_controller,
         iteration_hooks=iteration_hooks,
+        crash_writer=crash_writer,
     )
     _register_atexit()
     return mode
@@ -188,6 +222,16 @@ def _metadata_for_state(
             if hooks is not None
             else []
         ),
+        "crash_mode": config.crash_mode,
+        "crash_sync": config.crash_sync,
+        "crash_kernel_name": config.crash_kernel_name,
+        "crash_trace_file": (
+            str(state.crash_writer.path)
+            if state.crash_writer is not None
+            and state.crash_writer.path is not None
+            else ""
+        ),
+        "crash_excel": config.crash_excel,
     }
 
 
@@ -227,6 +271,10 @@ def stop_profiler(export: bool = True) -> Path | None:
                 RuntimeWarning,
                 stacklevel=2,
             )
+        if _state.crash_writer is not None:
+            # The end marker says the trace finished cleanly; a trace
+            # without one ended inside an operator (or was killed).
+            _state.crash_writer.close()
 
     if (
         export
@@ -234,10 +282,16 @@ def stop_profiler(export: bool = True) -> Path | None:
         and not _state.exported
         and not _state.export_suppressed
     ):
+        crash_mode = _state.config.crash_mode
+        crash_excel = crash_mode and _state.config.crash_excel
         if _state.iteration_controller is not None:
             iteration_status = _state.iteration_controller.status()
-            if iteration_status["phase"] != "FINISHED":
+            if iteration_status["phase"] != "FINISHED" and not crash_excel:
                 _state.mode.collector.clear()
+        if crash_mode and not _state.config.crash_excel:
+            # Crash mode keeps no regular report by default: the trace file
+            # is the output.
+            return None
         _state.output_path = export_collector(
             _state.mode.collector,
             ranked_output_path(_state.config.output_path, rank_info),

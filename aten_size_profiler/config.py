@@ -31,6 +31,11 @@ class ProfilerConfig:
     record_memory_format: bool = False
     # Empty means every aten operator; see parse_ops for the name format.
     ops: tuple[str, ...] = ()
+    # Crash-site tracing; see aten_size_profiler/README.md.
+    crash_mode: bool = False
+    crash_sync: bool = True
+    crash_kernel_name: str = ""
+    crash_excel: bool = False
 
     @property
     def output_path(self) -> Path:
@@ -184,6 +189,10 @@ def load_config(
         "target_iter": "ATEN_SIZE_PROFILER_TARGET_ITER",
         "iteration_mode": "ATEN_SIZE_PROFILER_ITERATION_MODE",
         "ops": "ATEN_SIZE_PROFILER_OPS",
+        "crash_mode": "ATEN_SIZE_PROFILER_CRASH_MODE",
+        "crash_sync": "ATEN_SIZE_PROFILER_CRASH_SYNC",
+        "crash_kernel_name": "ATEN_SIZE_PROFILER_CRASH_KERNEL_NAME",
+        "crash_excel": "ATEN_SIZE_PROFILER_CRASH_EXCEL",
     }
     for key, environment_name in environment_overrides.items():
         if environment_name in environment:
@@ -219,4 +228,17 @@ def load_config(
             "record_memory_format",
         ),
         ops=parse_ops(values.get("ops")),
+        crash_mode=_parse_bool(
+            values.get("crash_mode", False),
+            "crash_mode",
+        ),
+        crash_sync=_parse_bool(
+            values.get("crash_sync", True),
+            "crash_sync",
+        ),
+        crash_kernel_name=str(values.get("crash_kernel_name") or ""),
+        crash_excel=_parse_bool(
+            values.get("crash_excel", False),
+            "crash_excel",
+        ),
     )

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import threading
 import traceback
 from collections.abc import Iterable
 from typing import Any
 
+import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from .collector import (
@@ -13,7 +15,8 @@ from .collector import (
     collect_scalar_args,
     collect_input_tensors,
 )
-from .distributed import observe_rank_info
+from .crash_trace import CrashTraceWriter
+from .distributed import get_rank_info, observe_rank_info
 
 
 def get_aten_op_name(func: Any) -> str | None:
@@ -90,6 +93,52 @@ def op_name_matches(selector: str, op_name: str) -> bool:
     return selector == op_name or selector == op_name.rpartition(".")[0]
 
 
+def _crash_record(
+    op_name: str,
+    inputs: tuple[Any, ...],
+    scalar_args: tuple[tuple[str, str], ...],
+    iteration: int | None,
+    rank: int,
+    synced: bool,
+) -> dict[str, Any]:
+    """Build the JSON-serialisable record written before an operator runs."""
+    return {
+        "op": op_name,
+        "inputs": [
+            {
+                "path": tensor.path,
+                "shape": list(tensor.shape),
+                "dtype": tensor.dtype,
+                "device": tensor.device,
+                "stride": (
+                    list(tensor.stride) if tensor.stride is not None else None
+                ),
+                "storage_offset": tensor.storage_offset,
+                "numel": tensor.numel,
+                "element_size": tensor.element_size,
+            }
+            for tensor in inputs
+        ],
+        "scalars": [[path, value] for path, value in scalar_args],
+        "iteration": iteration,
+        "rank": rank,
+        "thread": threading.get_native_id(),
+        "synced": synced,
+    }
+
+
+def _stream_capturing() -> bool:
+    """Whether the current device stream is under CUDA/HIP graph capture.
+
+    Synchronizing during capture is an error, so the crash trace falls back to
+    writing records without synchronizing them.
+    """
+    try:
+        return torch.cuda.is_current_stream_capturing()
+    except Exception:
+        return False
+
+
 class AtenSizeMode(TorchDispatchMode):
     supports_higher_order_operators = True
 
@@ -107,6 +156,8 @@ class AtenSizeMode(TorchDispatchMode):
         record_scalar_args: bool = True,
         record_memory_format: bool = False,
         ops: Iterable[str] = (),
+        crash_writer: CrashTraceWriter | None = None,
+        crash_collect_calls: bool = False,
     ) -> None:
         super().__init__()
         self.collector = collector if collector is not None else AtenCollector()
@@ -120,6 +171,8 @@ class AtenSizeMode(TorchDispatchMode):
         # Entries of ``ops`` that selected at least one dispatched operator.
         self.matched_ops: set[str] = set()
         self._op_selected: dict[str, bool] = {}
+        self.crash_writer = crash_writer
+        self.crash_collect_calls = crash_collect_calls
 
     @property
     def unmatched_ops(self) -> list[str]:
@@ -187,12 +240,63 @@ class AtenSizeMode(TorchDispatchMode):
             else ()
         )
         stack = tuple(traceback.format_stack(limit=32)) if self.record_stack else ()
-        result = func(*args, **actual_kwargs)
-        self.collector.record(
+        writer = self.crash_writer
+        if writer is None:
+            result = func(*args, **actual_kwargs)
+            self.collector.record(
+                op_name,
+                inputs,
+                stack=stack,
+                iteration=self.current_iteration,
+                scalar_args=scalar_args,
+            )
+            return result
+
+        # Crash trace: a ``running`` record reaches the disk before the
+        # operator starts, so a crash inside it leaves the operator's name
+        # behind. With sync on the record is exact: the tool synchronizes
+        # around the call and keeps only the newest record. Synchronizing is
+        # illegal during CUDA/HIP graph capture, so capture recordings are
+        # unsynced appends.
+        use_sync = (
+            writer.synced
+            and any(tensor.device.startswith("cuda") for tensor in inputs)
+            and not _stream_capturing()
+        )
+        if use_sync and self.ops:
+            # Only selected operators reach this point; work queued by
+            # skipped operators must finish first, or a crash in it would be
+            # blamed on the record about to be written.
+            torch.cuda.synchronize()
+        record = _crash_record(
             op_name,
             inputs,
-            stack=stack,
-            iteration=self.current_iteration,
-            scalar_args=scalar_args,
+            scalar_args,
+            self.current_iteration,
+            get_rank_info().rank,
+            use_sync,
         )
+        token = writer.write_before(record)
+        try:
+            result = func(*args, **actual_kwargs)
+        except BaseException:
+            writer.mark_raised(token)
+            raise
+        if use_sync:
+            # An asynchronous fault in this operator surfaces here, after
+            # the record naming it is already on disk.
+            try:
+                torch.cuda.synchronize()
+            except BaseException:
+                writer.mark_raised(token)
+                raise
+        writer.mark_done(token)
+        if self.crash_collect_calls:
+            self.collector.record(
+                op_name,
+                inputs,
+                stack=stack,
+                iteration=self.current_iteration,
+                scalar_args=scalar_args,
+            )
         return result

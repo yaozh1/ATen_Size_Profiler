@@ -10,6 +10,28 @@
   算子直接执行、不记录。运行结束时从未匹配到算子的条目会发出
   `RuntimeWarning`。
 - `metadata` 新增 `ops` 和 `unmatched_ops`。
+- 新增崩溃现场模式（第一期），用于定位打崩进程的 ATen 算子：
+  - 新增配置 `crash_mode`/`ATEN_SIZE_PROFILER_CRASH_MODE`（默认 `false`，
+    开启后对运行无可观测影响之外的常规报表变化见下）。每个 ATen 调用
+    执行前先把输入元数据写入同目录的 `.jsonl`（每 Rank 一份），算子返回
+    后原地把状态改写为 `done`/`raised`；进程被算子打崩时，最后一条仍为
+    `running` 的记录即出事算子。
+  - 新增 `crash_sync`/`ATEN_SIZE_PROFILER_CRASH_SYNC`（默认 `true`）：
+    工具在 GPU 算子前后同步，记录精确、只保留最近 1 条；关闭后不同步，
+    保留最近 64 条，作为区间提示。每条记录带 `synced` 字段。
+  - 新增 `crash_kernel_name`/`ATEN_SIZE_PROFILER_CRASH_KERNEL_NAME`：
+    用户自填 kernel/任务名，原样写入 trace 头部，留空时取作业环境变量。
+  - 新增 `crash_excel`/`ATEN_SIZE_PROFILER_CRASH_EXCEL`（默认 `false`）：
+    开启时保留完整调用记录，正常退出导出 Excel；崩溃/被杀时用新增的
+    `python -m aten_size_profiler.crash_convert <trace.jsonl>` 转换，
+    崩溃算子不计入统计，写入 metadata 的 `crashed_op` 等字段。
+  - `metadata` 新增 `crash_mode`、`crash_sync`、`crash_kernel_name`、
+    `crash_trace_file`、`crash_excel`；转换报表另带 `trace_*`、
+    `crashed_*`、`iteration_complete` 等字段。
+  - 新增 `examples/check_crash_mode.py` 并纳入 core 回归。
+  - 受影响文件：`crash_trace.py`、`crash_convert.py`（新增）、
+    `dispatch_mode.py`、`runtime.py`、`iteration.py`、`config.py`、
+    `collector.py`（`TensorInfo` 末尾新增 `storage_offset` 字段）。
 
 ## 0.2.2
 

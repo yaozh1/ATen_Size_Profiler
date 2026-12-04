@@ -27,6 +27,8 @@ class IterationController:
         mode: AtenSizeMode,
         target_iter: int,
         iteration_mode: str,
+        *,
+        clear_on_error: bool = True,
     ) -> None:
         if target_iter < 0:
             raise ValueError("target_iter must be non-negative")
@@ -38,6 +40,9 @@ class IterationController:
         self.mode = mode
         self.target_iter = target_iter
         self.iteration_mode = iteration_mode
+        # Crash mode with the Excel report keeps whatever was recorded when
+        # an iteration fails, so the partial report can still be exported.
+        self.clear_on_error = clear_on_error
         self.current_iter = 0
         self.phase = IterationPhase.WAITING
         self.forward_completed = False
@@ -96,7 +101,7 @@ class IterationController:
     def on_iteration_error(self) -> None:
         if self.phase is IterationPhase.FINISHED:
             return
-        if self.phase is IterationPhase.RECORDING:
+        if self.phase is IterationPhase.RECORDING and self.clear_on_error:
             self.mode.collector.clear()
         self.forward_completed = False
         self._failed_step_pending = False

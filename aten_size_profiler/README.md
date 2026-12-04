@@ -132,6 +132,10 @@ aten_size_profiler.stop_profiler(export=False)  # 停止且不导出
 | `ATEN_SIZE_PROFILER_RECORD_STACK` | 是否记录 Python 调用栈 | `false` | `true` / `false` |
 | `ATEN_SIZE_PROFILER_RECORD_MEMORY_FORMAT` | 是否采集 4D/5D Tensor 内存布局 | `false` | `true` / `false` |
 | `ATEN_SIZE_PROFILER_OPS` | 只采集指定 ATen 算子，逗号分隔；`aten.mm` 匹配所有 overload，`aten.mm.default` 只匹配该 overload | 未设置（采集全部算子） | `aten.mm`、`aten.mm.default,aten.index_select.default` |
+| `ATEN_SIZE_PROFILER_CRASH_MODE` | 是否开启崩溃现场模式：每次 ATen 调用先写盘再执行，进程被算子打崩后可从 jsonl 定位 | `false` | `true` / `false` |
+| `ATEN_SIZE_PROFILER_CRASH_SYNC` | 崩溃模式下是否由工具在算子前后同步设备，开启时只保留最近 1 条记录（精确），关闭时保留最近 64 条 | `true` | `true` / `false` |
+| `ATEN_SIZE_PROFILER_CRASH_KERNEL_NAME` | 用户自填的 kernel/任务名，原样写入 trace 头部；留空时取 `SLURM_JOB_NAME`/`PBS_JOBNAME`/`JOB_NAME` | `""` | `my_kernel` |
+| `ATEN_SIZE_PROFILER_CRASH_EXCEL` | 崩溃模式下是否同时输出常规 Excel 报表（正常退出时导出，崩溃后用 `crash_convert` 转换） | `false` | `true` / `false` |
 
 补充说明：
 
@@ -165,6 +169,10 @@ record_memory_format: false
 ops:                    # 留空采集全部算子
   - aten.mm
   - aten.index_select.default
+crash_mode: false       # 崩溃现场模式，见“五、崩溃现场模式”
+crash_sync: true
+crash_kernel_name: ""
+crash_excel: false
 ```
 
 ## 三、输出解释
@@ -356,3 +364,109 @@ tips：`input_memory_layouts` 仅对 4D/5D Tensor 判断连续性。`NCHW`/`NCDH
 8. 相同输出路径的多次运行会互相覆盖，需要保留时请更换输出目录或文件名。
 
 9. 采集会给每个 ATen 调用增加 Python 层开销，报表不适合用于计时分析。
+
+## 五、崩溃现场模式
+
+用于定位"进程被某个算子打崩"的问题（典型场景：`aten.index_select` 越界
+索引触发 GPU 非法访存，进程直接报 HSA 错误退出，Python 层没有异常，报表
+也来不及导出）。开启后，工具在**每个 ATen 算子执行之前**先把它写入磁盘，
+因此进程死掉之后，磁盘上最后一条仍是 `running` 的记录就指向出事算子。
+
+```bash
+export ATEN_SIZE_PROFILER_CRASH_MODE=true
+# 可选：只盯部分算子（与 OPS 共用配置）
+export ATEN_SIZE_PROFILER_OPS=aten.index_select.default
+python train.py
+```
+
+### 1. 输出文件
+
+trace 与 Excel 同目录、同名，扩展名为 `.jsonl`；分布式运行时同样带
+`_rank<N>` 后缀，每个 Rank 一份：
+
+```text
+aten_size_reports/
+├── aten_size_profile_size.jsonl          # 单卡
+├── aten_size_profile_size_rank0.jsonl    # 多卡
+└── aten_size_profile_size_rank1.jsonl
+```
+
+jsonl 每行一个 JSON 对象，共三种：
+
+- `{"kind":"header",...}`：首行，包含工具版本、rank、world_size、pid、
+  是否同步、ring 大小、`kernel_name`、环境版本（PyTorch/HIP/ROCm/DTK，
+  尽力获取）、`ops`、`target_iter` 等。
+- `{"kind":"call","status":"...","seq":...,...}`：一次算子调用。字段包括
+  `op`、`inputs`（path/shape/dtype/device/stride/storage_offset/numel/
+  element_size）、`scalars`、`iteration`、`rank`、`thread`（OS 线程 id）、
+  `call_id`、`synced`。
+- `{"kind":"end",...}`：正常退出时追加的结束标记，`records` 为本次运行的
+  调用总数；进程被杀死或崩在算子内部时没有这一行。
+
+`status` 有三种取值：`running`（已写盘、算子尚未返回）、`done   `
+（正常返回）、`raised `（Python 层抛异常）。状态字段借助固定宽度在原地
+改写（`os.pwrite`），任何时刻文件都是合法 JSON，被杀死也不会留下半个
+状态。
+
+### 2. 同步策略（CRASH_SYNC）
+
+- `true`（默认）：工具在目标算子前后调用 `torch.cuda.synchronize()`（紧跟
+  在算子后面那次出现的故障会归到该算子名下），磁盘上最多只有一条
+  `running` 记录，**定位是精确的**。代价是每个 GPU 算子多两次同步。
+- `false`：工具不做同步，只保留最近 64 条调用记录，定位是**区间提示**：
+  崩溃时最后一条 `running` 记录不一定是出事算子，真实算子可能在其后
+  64 条以内。适合先在小规模环境粗定位。
+
+每条记录的 `synced` 字段写明本次是否由工具同步，下游据此判断该条是
+精确结论还是区间提示。
+
+### 3. 常规 Excel 报表（CRASH_EXCEL）
+
+崩溃模式默认**不生成**常规 Excel，trace 就是全部输出。需要报表时：
+
+```bash
+export ATEN_SIZE_PROFILER_CRASH_EXCEL=true
+```
+
+此时调用明细会同时保存在内存里：正常退出时照常导出 Excel（含崩溃模式
+相关的 metadata），崩溃/被杀时内存里的数据也一起丢失，改用转换命令：
+
+```bash
+python -m aten_size_profiler.crash_convert aten_size_profile_size.jsonl
+# 或指定输出路径
+python -m aten_size_profiler.crash_convert trace.jsonl report.xlsx
+```
+
+转换器只把 `done   ` 的记录计入报表，仍在 `running` 的算子视为崩溃点：
+它**不计入统计**，但会写入 metadata 的 `crashed_op`、`crashed_call_seq`、
+`crashed_iteration`、`crashed_thread`、`crashed_inputs` 字段，并把
+`trace_status` 置为 `crashed`、`iteration_complete` 置为 `false`。没有
+结束标记也没有 `running` 记录（例如被 SIGKILL）时 `trace_status` 为
+`unfinished`。转换器也能处理写到一半的残缺尾行。
+
+### 4. 记录范围与开销
+
+- 默认全程记录；配合 `TARGET_ITER`（+`ITERATION_MODE`）可缩小到指定
+  iteration，暂停（`pause_profiler()`）期间不记录。
+- 每个算子多一次带 fsync 语义之外的 `pwrite` 系统调用，开销随算子数量
+  线性增长；同步模式另加两次设备同步。建议先开 `OPS` 缩小范围再长时间跑。
+- 本机 DCU 实测（fp32，mm+add+relu 循环，一个 iteration 3 个算子）：
+  不同步时每个 ATen 调用约增加 100–130 µs Python 开销（小 shape 时可见，
+  单算子 GPU 时间超过约 0.4 ms 后被完全掩盖）；同步模式每次 GPU 算子多
+  一次同步往返，GPU 打满时约增加 0.17 ms/算子，GPU 空闲时约 10 µs。
+- 崩溃模式与常规采集互斥：开启后不再向 `collector` 累积调用（除非同时
+  开启 `CRASH_EXCEL`），内存占用恒定。
+- 设备流处于 CUDA/HIP graph capture 中时，同步非法，工具自动把该条降级为
+  不同步记录（`synced=false`）。
+
+### 5. 已知限制
+
+- `CRASH_SYNC=true` 时，只在 **GPU 输入**算子前后同步；纯 CPU 算子照常
+  记录但不加同步（`synced=false`）。
+- 同步模式每处理一个算子都会重写文件头之后的唯一一条记录，文件很小；
+  不同步模式写满 128 条压缩到 64 条，文件上限约几十 KB。
+- 被内核直接杀掉（OOM killer、SIGKILL）时工具没有机会判断"崩在哪个
+  算子"，此时最后一条 `running` 记录只能是参考；`trace_status` 为
+  `unfinished`。
+- 只跟踪 `aten::` 算子；触发崩溃的若不是 ATen 算子（例如通信库内部），
+  最后一条 `running` 记录之后不再有记录，需要结合日志判断。

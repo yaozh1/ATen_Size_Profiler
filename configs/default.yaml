@@ -10,3 +10,14 @@ record_memory_format: false
 ops: []
 iteration_mode: forward
 target_iter:
+# 崩溃现场模式：默认关闭，开启后把每次 ATen 调用的输入信息先落盘再执行，
+# 进程被算子打崩（如非法访存）时可由 jsonl 定位出事算子。
+crash_mode: false
+# 崩溃模式默认由工具在算子前后同步，记录精确；关闭后退回只记录最近 64 条。
+crash_sync: true
+# 用户自己填的 kernel/任务名，原样写入 trace；留空时取作业环境变量。
+# 工具不会自动探测，这里填什么就记什么。
+crash_kernel_name: ""
+# 崩溃模式默认不输出常规 Excel；开启后正常退出时导出（崩溃时用
+# python -m aten_size_profiler.crash_convert 转换 jsonl）。
+crash_excel: false
