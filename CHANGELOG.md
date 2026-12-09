@@ -1,6 +1,9 @@
 # 变更记录
 
-## 未发布
+## 0.2.3
+
+v0.2.2 之后的版本：新增按算子筛选采集，以及用于定位打崩进程算子的崩溃
+现场模式。Release 提供 `aten_size_profiler-0.2.3-py3-none-any.whl`。
 
 ### 新增
 
@@ -57,6 +60,16 @@
 - 更正已知限制中 SIGKILL 的表述（`trace_status` 为 `crashed`，与算子
   崩溃无法区分），补充同步关闭时错误可能在结束标记之后触发、以及
   `torch.compile` 生成的 kernel 不在 ATen 层这两项限制。
+
+### 验证状态
+
+- PyTorch 2.13.0（ROCm/HIP 6.3、DTK 26.04）：`core --distributed` 回归通过，
+  含新增的 `check_ops_filter.py` 和 `check_crash_mode.py`。
+- 崩溃现场模式用真实的算子崩溃验证：`aten.index_select` 越界索引触发
+  HSA VMFault（进程 SIGABRT、core dump），同步开时精确指向该算子；同步
+  关时按设计输出区间提示；`OPS` 过滤、`CRASH_EXCEL` 转换、双 Rank 各自
+  分文件均通过。
+- 未在 0.2.3 上运行：`full`、`--installed`、NVIDIA CUDA、跨节点分布式。
 
 ## 0.2.2
 

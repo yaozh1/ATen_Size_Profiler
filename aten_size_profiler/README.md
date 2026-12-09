@@ -1,4 +1,4 @@
-# ATen_Size_Profiler v0.2.2
+# ATen_Size_Profiler v0.2.3
 
 ## 一、使用方式
 
@@ -10,7 +10,7 @@ PyTorch 依赖，pip 不会安装或替换 PyTorch，请先在环境中安装与
 
 ```bash
 python -m pip install \
-  https://github.com/yaozh1/ATen_Size_Profiler/releases/download/v0.2.2/aten_size_profiler-0.2.2-py3-none-any.whl
+  https://github.com/yaozh1/ATen_Size_Profiler/releases/download/v0.2.3/aten_size_profiler-0.2.3-py3-none-any.whl
 ```
 
 2. 修改模型运行脚本：

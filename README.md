@@ -5,7 +5,9 @@ ATen Size Profiler 采集 PyTorch Eager 模式下 ATen 算子的输入 Tensor
 Excel 报表，用于确定需要优先优化的算子和输入形状。模型代码只需
 `import aten_size_profiler`。
 
-当前版本：0.2.2（tag `v0.2.2`），开发分支新增以下未发布内容：
+当前版本：0.2.3（tag `v0.2.3`）。
+
+0.2.3 相比 0.2.2：
 
 - 新增 `ops`/`ATEN_SIZE_PROFILER_OPS`，只采集指定 ATen 算子，默认采集
   全部算子。
@@ -37,7 +39,7 @@ Excel 报表，用于确定需要优先优化的算子和输入形状。模型�
 
 ```bash
 python -m pip install \
-  https://github.com/yaozh1/ATen_Size_Profiler/releases/download/v0.2.2/aten_size_profiler-0.2.2-py3-none-any.whl
+  https://github.com/yaozh1/ATen_Size_Profiler/releases/download/v0.2.3/aten_size_profiler-0.2.3-py3-none-any.whl
 ```
 
 也可以在项目根目录执行 `python -m pip install .` 从源码安装，或者不安装，
@@ -105,6 +107,7 @@ python train.py
 
 | 范围 | 状态 |
 | --- | --- |
+| 0.2.3 | PyTorch 2.13.0（ROCm/HIP 6.3、DTK 26.04）上 `core --distributed` 回归通过；崩溃现场模式用真实越界索引造成的进程崩溃验证，含双 Rank 分文件。 |
 | 0.2.2 修复 | PyTorch 2.13.0 CPU 上 `core --distributed` 回归通过（含新增的 torch profiler 检查）。 |
 | PyTorch 2.13.0（ROCm/HIP 6.3） | 0.2.1：CPU 与 AMD GPU 上 `full --distributed` 回归、安装包检查、双 Rank RCCL DDP 通过。 |
 | PyTorch 2.14.0（HIP 7.2） | 0.2.1：维护者验证 `smoke`、`core` 回归，CPU/GPU 推理和训练，双卡及单机 8 卡 DDP 通过。 |
