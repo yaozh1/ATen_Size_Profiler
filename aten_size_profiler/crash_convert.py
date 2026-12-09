@@ -6,6 +6,14 @@ finished, so this module rebuilds the report from what reached the disk: it
 keeps the calls that completed (``"done   "``), skips the one that was still
 running (the crash site), and records the crash site in the metadata.
 
+Not every failure kills the process. Some faults surface as a normal Python
+exception instead (``torch.AcceleratorError`` on CUDA for an assert-checked
+kernel, for example): the operator's record is marked ``"raised "`` rather
+than staying ``"running"``, and the process can keep running afterwards. The
+exported metadata records that operator too (``raised_op`` and friends), and
+``trace_status`` becomes ``"raised"`` rather than ``"complete"`` so the
+report does not look clean when an operator actually failed.
+
 Usage::
 
     python -m aten_size_profiler.crash_convert trace.jsonl [report.xlsx]
@@ -76,14 +84,17 @@ def parse_trace(path: str | Path) -> dict[str, Any]:
 
     Returns ``header``, ``calls`` (completed calls in trace order),
     ``crashed_call`` (the last record still marked ``running``; None when the
-    trace ended cleanly), ``end`` (the end marker; None when the process was
-    killed before shutting down) and ``counts``.
+    trace ended cleanly), ``last_raised_call`` (the most recent record marked
+    ``raised``, i.e. the operator a Python exception propagated out of; None
+    when no call ever raised), ``end`` (the end marker; None when the process
+    was killed before shutting down) and ``counts``.
     """
     trace_path = Path(path)
     header: dict[str, Any] | None = None
     end: dict[str, Any] | None = None
     calls: list[dict[str, Any]] = []
     running: dict[str, Any] | None = None
+    last_raised: dict[str, Any] | None = None
     raised = 0
     malformed = 0
     call_records = 0
@@ -116,6 +127,7 @@ def parse_trace(path: str | Path) -> dict[str, Any]:
                     running = _parse_call(record)
                 elif status == "raised":
                     raised += 1
+                    last_raised = _parse_call(record)
                     running = None
                 else:
                     malformed += 1
@@ -125,6 +137,7 @@ def parse_trace(path: str | Path) -> dict[str, Any]:
         "header": header,
         "calls": calls,
         "crashed_call": running,
+        "last_raised_call": last_raised,
         "end": end,
         "counts": {
             "done": len(calls),
@@ -152,6 +165,25 @@ def _tensor_infos(call: dict[str, Any]) -> tuple[TensorInfo, ...]:
     )
 
 
+def _input_summaries(call: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Metadata-friendly input list for ``crashed_inputs``/``raised_inputs``."""
+    if call is None:
+        return []
+    return [
+        {
+            "path": item["path"],
+            "shape": list(item["shape"]),
+            "dtype": item["dtype"],
+            "device": item["device"],
+            "stride": (
+                list(item["stride"]) if item["stride"] is not None else None
+            ),
+            "storage_offset": item["storage_offset"],
+        }
+        for item in call["inputs"]
+    ]
+
+
 def convert_trace(
     trace_path: str | Path,
     output_path: str | Path | None = None,
@@ -162,6 +194,7 @@ def convert_trace(
     header = parsed["header"] or {}
     end = parsed["end"]
     crashed = parsed["crashed_call"]
+    raised_call = parsed["last_raised_call"]
     rank = header.get("rank", 0)
     destination = (
         Path(output_path)
@@ -186,8 +219,11 @@ def convert_trace(
         "trace_ring_size": header.get("ring_size", 0),
         "trace_pid": header.get("pid", ""),
         "trace_created_at": header.get("created_at", ""),
-        "trace_status": "crashed" if crashed is not None else (
-            "complete" if end is not None else "unfinished"
+        "trace_status": (
+            "crashed" if crashed is not None
+            else "raised" if (raised_call is not None and end is not None)
+            else "complete" if end is not None
+            else "unfinished"
         ),
         "trace_records_written": (
             end.get("records") if end is not None
@@ -202,25 +238,18 @@ def convert_trace(
             crashed["iteration"] if crashed is not None else ""
         ),
         "crashed_thread": crashed["thread"] if crashed is not None else "",
-        "crashed_inputs": (
-            [
-                {
-                    "path": item["path"],
-                    "shape": list(item["shape"]),
-                    "dtype": item["dtype"],
-                    "device": item["device"],
-                    "stride": (
-                        list(item["stride"])
-                        if item["stride"] is not None
-                        else None
-                    ),
-                    "storage_offset": item["storage_offset"],
-                }
-                for item in crashed["inputs"]
-            ]
-            if crashed is not None
-            else []
+        "crashed_inputs": _input_summaries(crashed),
+        "raised_op": raised_call["op"] if raised_call is not None else "",
+        "raised_call_seq": (
+            raised_call["seq"] if raised_call is not None else ""
         ),
+        "raised_iteration": (
+            raised_call["iteration"] if raised_call is not None else ""
+        ),
+        "raised_thread": (
+            raised_call["thread"] if raised_call is not None else ""
+        ),
+        "raised_inputs": _input_summaries(raised_call),
         "iteration_complete": (
             end is not None and crashed is None
         ),

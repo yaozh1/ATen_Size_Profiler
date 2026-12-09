@@ -32,6 +32,14 @@
   - 受影响文件：`crash_trace.py`、`crash_convert.py`（新增）、
     `dispatch_mode.py`、`runtime.py`、`iteration.py`、`config.py`、
     `collector.py`（`TensorInfo` 末尾新增 `storage_offset` 字段）。
+- `crash_convert` 新增对 `raised`（算子抛出可被捕获的 Python 异常、进程
+  未必崩溃，例如 NVIDIA CUDA 的 `torch.AcceleratorError`）的识别：metadata
+  新增 `raised_op`、`raised_call_seq`、`raised_iteration`、`raised_thread`、
+  `raised_inputs`，结构与 `crashed_*` 一致；没有 `crashed_op` 但出现过
+  `raised` 记录时，`trace_status` 为 `raised`，不再显示成容易误读的
+  `complete`；若同一 trace 里既有 `raised` 又有真正的 `crashed`，
+  `trace_status` 以 `crashed` 为准，`raised_*` 字段仍保留最近一次
+  `raised` 的信息。仅在崩溃模式下可能出现，不影响常规报表。
 
 ### 修复
 

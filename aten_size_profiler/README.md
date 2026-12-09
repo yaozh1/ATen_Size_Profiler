@@ -444,6 +444,21 @@ python -m aten_size_profiler.crash_convert trace.jsonl report.xlsx
 结束标记也没有 `running` 记录（例如被 SIGKILL）时 `trace_status` 为
 `unfinished`。转换器也能处理写到一半的残缺尾行。
 
+并不是所有故障都会打崩进程：有些故障会变成一个正常的 Python 异常
+（例如 NVIDIA CUDA 上触发断言检查的算子，抛出 `torch.AcceleratorError`
+而不是让进程崩掉），这种情况下算子记录的状态是 `raised `（已捕获），进程
+可能继续往下跑完。转换器同样把这类算子记下来，写入 metadata 的
+`raised_op`、`raised_call_seq`、`raised_iteration`、`raised_thread`、
+`raised_inputs`（结构和 `crashed_*` 一致）；没有 `crashed_op` 但出现过
+`raised` 记录时，`trace_status` 为 `raised`，不会显示成容易误读的
+`complete`。一次 trace 里若同时出现 `raised` 和真正的 `crashed`，
+`trace_status` 以 `crashed` 为准，但 `raised_op` 等字段仍会保留最近一次
+`raised` 的信息，不会被覆盖丢失。
+
+以上 `raised_*` 字段只有在开了崩溃模式时才可能出现（未开崩溃模式的算子
+不会被记录成 `raised`，走的是完全不同的代码路径），不影响 0.2.2 及更早
+版本、也不影响不开崩溃模式时的常规报表。
+
 ### 4. 崩溃后自动转换（作业脚本里加一段）
 
 崩在算子里的进程没有机会执行任何 Python 代码，实测连 `SIGABRT`/`SIGSEGV`

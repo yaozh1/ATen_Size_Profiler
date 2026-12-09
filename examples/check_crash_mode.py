@@ -338,6 +338,18 @@ def check_dispatch(work_dir: Path) -> None:
         assert parsed["crashed_call"] is None
         assert parsed["calls"] == []
         assert mode.collector.calls == []
+        # A real (non-fabricated) raised call is reported in the converted
+        # metadata, distinct from crashed_* and from a clean "complete".
+        assert parsed["last_raised_call"]["op"] == "aten.mm.default"
+        report = _read(convert_trace(crash_trace_path(excel)))
+        metadata = _metadata(report)
+        assert metadata["trace_status"] == "raised", metadata["trace_status"]
+        assert metadata["raised_op"] == "aten.mm.default", metadata
+        assert metadata["raised_call_seq"] == 1, metadata
+        assert len(json.loads(metadata["raised_inputs"])) == 2, metadata
+        # Empty-string metadata cells read back as None via openpyxl.
+        assert metadata["crashed_op"] in ("", None), metadata
+        assert metadata["trace_raised_calls"] == 1, metadata
 
         # Ops filter narrows what the trace records.
         excel = work_dir / f"dispatch_ops_{device}.xlsx"
@@ -387,6 +399,47 @@ def check_dispatch(work_dir: Path) -> None:
     ]
     assert all(row["iteration"] in (0, 1)
                for row in _records(report, "detail"))
+
+    # Fabricated raised-only trace: the process survives (clean end marker),
+    # but one operator raised a Python exception along the way. That must
+    # not be reported as a plain "complete" run.
+    excel = work_dir / "fabricated_raised.xlsx"
+    writer = CrashTraceWriter(excel, synced=True, keep_all=True)
+    writer.mark_done(writer.write_before(task(0)))
+    writer.mark_raised(writer.write_before(task(1)))
+    writer.mark_done(writer.write_before(task(2)))
+    writer.close()
+    path = crash_trace_path(excel)
+    parsed = parse_trace(path)
+    assert parsed["crashed_call"] is None, parsed["crashed_call"]
+    assert parsed["last_raised_call"]["iteration"] == 1
+    report = _read(convert_trace(path))
+    metadata = _metadata(report)
+    assert metadata["trace_status"] == "raised", metadata["trace_status"]
+    assert metadata["crashed_op"] in ("", None), metadata
+    assert metadata["raised_op"] == "aten.relu.default", metadata
+    assert metadata["raised_iteration"] == 1, metadata
+    assert metadata["iteration_complete"] is True, metadata
+    # The raised call is not counted among the done calls.
+    assert [row["iteration"] for row in _records(report, "detail")] == [
+        0, 2,
+    ]
+
+    # A raised call followed later by a real crash: crashed_* still wins
+    # for trace_status, but the earlier raised_op is not lost.
+    excel = work_dir / "fabricated_raised_then_crashed.xlsx"
+    writer = CrashTraceWriter(excel, synced=True, keep_all=True)
+    writer.mark_raised(writer.write_before(task(0)))
+    writer.mark_done(writer.write_before(task(1)))
+    writer.write_before(task(2))  # never marked: the real crash site
+    writer.close()
+    path = crash_trace_path(excel)
+    report = _read(convert_trace(path))
+    metadata = _metadata(report)
+    assert metadata["trace_status"] == "crashed", metadata["trace_status"]
+    assert metadata["crashed_iteration"] == 2, metadata
+    assert metadata["raised_op"] == "aten.relu.default", metadata
+    assert metadata["raised_iteration"] == 0, metadata
 
     # Clean trace: end marker, complete iteration, default output path.
     excel = work_dir / "clean_convert.xlsx"
