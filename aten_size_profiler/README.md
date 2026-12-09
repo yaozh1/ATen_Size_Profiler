@@ -444,7 +444,28 @@ python -m aten_size_profiler.crash_convert trace.jsonl report.xlsx
 结束标记也没有 `running` 记录（例如被 SIGKILL）时 `trace_status` 为
 `unfinished`。转换器也能处理写到一半的残缺尾行。
 
-### 4. 记录范围与开销
+### 4. 崩溃后自动转换（作业脚本里加一段）
+
+崩在算子里的进程没有机会执行任何 Python 代码，实测连 `SIGABRT`/`SIGSEGV`
+的处理函数都不会运行，所以转换只能放在**进程外**做。作业脚本顺序执行即可：
+
+```bash
+python train.py
+rc=$?
+# 进程已经死了，shell 继续往下走；把存在的 trace 都换成报表
+for f in aten_size_reports/*.jsonl; do
+  [ -e "$f" ] && python -m aten_size_profiler.crash_convert "$f"
+done
+exit $rc
+```
+
+不需要报表时连这段都可以省掉：`tail -3` 看一下 jsonl，最后一条
+`"status":"running"` 就是出事算子。
+
+注意：转换命令本身不会启动采集。若在崩溃模式的同款环境变量下运行，
+转换器会跳过自动启动，不会改动被转换的 trace。
+
+### 5. 记录范围与开销
 
 - 默认全程记录；配合 `TARGET_ITER`（+`ITERATION_MODE`）可缩小到指定
   iteration，暂停（`pause_profiler()`）期间不记录。
@@ -459,7 +480,7 @@ python -m aten_size_profiler.crash_convert trace.jsonl report.xlsx
 - 设备流处于 CUDA/HIP graph capture 中时，同步非法，工具自动把该条降级为
   不同步记录（`synced=false`）。
 
-### 5. 已知限制
+### 6. 已知限制
 
 - `CRASH_SYNC=true` 时，只在 **GPU 输入**算子前后同步；纯 CPU 算子照常
   记录但不加同步（`synced=false`）。

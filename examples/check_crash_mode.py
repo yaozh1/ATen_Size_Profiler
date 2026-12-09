@@ -571,6 +571,59 @@ def check_auto(work_dir: Path) -> None:
     print("auto: PASS")
 
 
+def check_tool_cli(work_dir: Path) -> None:
+    """The converter must not start the profiler or rewrite the trace.
+
+    ``python -m aten_size_profiler.crash_convert`` imports the package, and
+    importing starts the profiler. With crash mode still exported in the job
+    environment that made the command open the very trace it was given and,
+    on exit, rewrite it as an empty run -- losing the crash site.
+    """
+    excel = work_dir / "tool_cli.xlsx"
+    writer = CrashTraceWriter(excel, synced=True, keep_all=True)
+    record = {
+        "op": "aten.index_select.default",
+        "inputs": [],
+        "scalars": [],
+        "iteration": None,
+        "rank": 0,
+        "thread": 1,
+        "synced": True,
+    }
+    writer.write_before(record)  # never marked: the crash site
+    writer.close()
+    trace = crash_trace_path(excel)
+    before = trace.read_bytes()
+
+    environment = dict(os.environ)
+    environment.update(
+        {
+            "ATEN_SIZE_PROFILER_ENABLED": "true",
+            "ATEN_SIZE_PROFILER_CRASH_MODE": "true",
+            "ATEN_SIZE_PROFILER_CRASH_EXCEL": "true",
+            "ATEN_SIZE_PROFILER_OUTPUT_DIR": str(work_dir),
+            "ATEN_SIZE_PROFILER_OUTPUT_FILENAME": excel.name,
+            "PYTHONPATH": os.pathsep.join(
+                [str(ROOT), environment.get("PYTHONPATH", "")]
+            ).strip(os.pathsep),
+        }
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "aten_size_profiler.crash_convert", str(trace)],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=300,
+    )
+    assert result.returncode == 0, result.stderr
+    assert trace.read_bytes() == before, (
+        "the converter rewrote the trace it was asked to read"
+    )
+    metadata = _metadata(_read(trace.with_suffix(".xlsx")))
+    assert metadata["trace_status"] == "crashed", metadata
+    assert metadata["crashed_op"] == "aten.index_select.default", metadata
+
+
 def run() -> None:
     with tempfile.TemporaryDirectory(prefix="aten-crash-mode-") as path:
         work_dir = Path(path)
@@ -578,6 +631,7 @@ def run() -> None:
         check_writer(work_dir)
         check_dispatch(work_dir)
         check_auto(work_dir)
+        check_tool_cli(work_dir)
     print("CRASH MODE TEST PASS")
 
 

@@ -33,6 +33,13 @@
     `dispatch_mode.py`、`runtime.py`、`iteration.py`、`config.py`、
     `collector.py`（`TensorInfo` 末尾新增 `storage_offset` 字段）。
 
+### 修复
+
+- `python -m aten_size_profiler.crash_convert` 在崩溃模式的同款环境变量下
+  运行时，导入包会触发自动采集，退出时把被转换的 trace 重写为空运行，
+  丢失崩溃现场。现在包自身的命令（`crash_convert`、`crash_repro`）不再
+  启动采集，`examples/check_crash_mode.py` 新增对应用例。
+
 ## 0.2.2
 
 v0.2.1 之后的版本：新增内存布局记录，放宽 PyTorch 版本要求，修复与

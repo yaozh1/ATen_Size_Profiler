@@ -1,5 +1,8 @@
 __version__ = "0.2.2"
 
+import sys as _sys
+from pathlib import PurePath as _PurePath
+
 from .collector import (
     AtenCollector,
     CallRecord,
@@ -23,7 +26,27 @@ from .runtime import (
     stop_profiler,
 )
 
-_AUTO_MODE = start_profiler()
+# Commands of this package read a trace that a previous run left behind.
+# Importing the package is what starts the profiler, and a started profiler
+# opens the same trace path when it exits, which would rewrite the crash site
+# as an empty run. These commands therefore never auto-start.
+_TOOL_MODULES = frozenset({"crash_convert", "crash_repro"})
+
+
+def _runs_tool_module() -> bool:
+    program = _sys.argv[0] if _sys.argv else ""
+    if program and _PurePath(program).stem in _TOOL_MODULES:
+        return True
+    original = getattr(_sys, "orig_argv", ())
+    return (
+        len(original) >= 3
+        and original[1] == "-m"
+        and original[2]
+        in {f"aten_size_profiler.{name}" for name in _TOOL_MODULES}
+    )
+
+
+_AUTO_MODE = None if _runs_tool_module() else start_profiler()
 
 __all__ = [
     "AtenCollector",
