@@ -35,7 +35,8 @@ Excel 报表，用于确定需要优先优化的算子和输入形状。模型�
 
 ## 安装
 
-安装 Release 中的 wheel：
+安装 Release 中的 wheel（0.2.3 的 wheel 随 `v0.2.3` Release 提供，未发布前
+可按下面的源码方式安装）：
 
 ```bash
 python -m pip install \

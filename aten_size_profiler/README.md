@@ -6,7 +6,8 @@
 PyTorch 依赖，pip 不会安装或替换 PyTorch，请先在环境中安装与 CPU/CUDA/ROCm
 匹配的 PyTorch。
 
-1. 安装工具包（PyYAML、openpyxl 会按需自动安装）：
+1. 安装工具包（PyYAML、openpyxl 会按需自动安装；0.2.3 的 wheel 随
+   `v0.2.3` Release 提供，未发布前可从源码安装）：
 
 ```bash
 python -m pip install \
