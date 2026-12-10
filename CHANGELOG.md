@@ -47,6 +47,16 @@
   运行时，导入包会触发自动采集，退出时把被转换的 trace 重写为空运行，
   丢失崩溃现场。现在该命令不再启动采集，`examples/check_crash_mode.py`
   新增对应用例。
+- 同步模式下标记为 `raised` 的记录不再被后续算子覆盖：异常被上层接住、
+  程序继续运行时，转换报表仍能给出 `raised_op`，`trace_status` 为
+  `raised`。不同步模式压缩时也会保留这条记录。
+- 设置 `TARGET_ITER` 时，记录窗口之外启动的异步错误不再被算到窗口内第一
+  个算子头上：记录由关闭转为开启时先同步一次（并先写下 trace 头部），
+  错误在写记录之前暴露，`trace_status` 为 `unfinished`，不给出错误的
+  崩溃算子。
+- 更正已知限制中 SIGKILL 的表述（`trace_status` 为 `crashed`，与算子
+  崩溃无法区分），补充同步关闭时错误可能在结束标记之后触发、以及
+  `torch.compile` 生成的 kernel 不在 ATen 层这两项限制。
 
 ## 0.2.2
 

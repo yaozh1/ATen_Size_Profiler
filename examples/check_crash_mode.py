@@ -19,6 +19,7 @@ os.environ["ATEN_SIZE_PROFILER_ENABLED"] = "false"
 from aten_size_profiler import ProfilerConfig, load_config
 from aten_size_profiler.crash_convert import convert_trace, parse_trace
 from aten_size_profiler.crash_trace import (
+    RING_SIZE,
     CrashTraceWriter,
     crash_trace_path,
     default_kernel_name,
@@ -160,6 +161,35 @@ def check_writer(work_dir: Path) -> None:
     writer.close()
     calls = _calls_in(crash_trace_path(excel))
     assert [c["status"].strip() for c in calls] == ["done", "running"], calls
+
+    # A raised record survives the operators that follow it: the exception
+    # may be caught and the run continues, and the name must not be lost.
+    excel = work_dir / "raised_kept.xlsx"
+    writer = CrashTraceWriter(excel, synced=True)
+    first = writer.write_before({**op, "seq_marker": "raised"})
+    writer.mark_raised(first)
+    second = writer.write_before({**op, "seq_marker": "after"})
+    writer.mark_done(second)
+    third = writer.write_before({**op, "seq_marker": "later"})
+    writer.mark_done(third)
+    writer.close()
+    calls = _calls_in(crash_trace_path(excel))
+    assert [c["status"].strip() for c in calls] == ["raised", "done"], calls
+    assert [c["seq"] for c in calls] == [1, 3], calls
+    parsed = parse_trace(crash_trace_path(excel))
+    assert parsed["counts"]["raised"] == 1, parsed["counts"]
+    assert parsed["last_raised_call"]["op"] == "aten.relu.default", parsed
+
+    # Compaction keeps a raised record that aged out of the unsynced ring.
+    excel = work_dir / "raised_ring.xlsx"
+    writer = CrashTraceWriter(excel, synced=False)
+    writer.mark_raised(writer.write_before(op))
+    for _ in range(200):
+        writer.mark_done(writer.write_before(op))
+    writer.close()
+    calls = _calls_in(crash_trace_path(excel))
+    assert calls[0]["status"] == "raised ", calls[0]
+    assert len(calls) == RING_SIZE + 1, len(calls)
 
     # Unsynced: append + compaction; a finished file keeps the newest 64.
     excel = work_dir / "ring.xlsx"
@@ -459,6 +489,21 @@ def check_dispatch(work_dir: Path) -> None:
     parsed = parse_trace(path)
     assert parsed["counts"]["malformed"] == 1, parsed["counts"]
     assert parsed["counts"]["done"] == 1
+    # Recording that turns back on owes one synchronization before its first
+    # record: work queued while recording was off must surface first, or its
+    # fault would be blamed on the operator this record names.
+    excel = work_dir / "resync.xlsx"
+    writer = CrashTraceWriter(excel, synced=True)
+    mode = AtenSizeMode(enabled=False, crash_writer=writer)
+    with mode:
+        torch.add(torch.randn(2), torch.randn(2))
+    assert mode._resync_on_enable is True
+    mode.enabled = True
+    with mode:
+        torch.add(torch.randn(2), torch.randn(2))
+    assert mode._resync_on_enable is False
+    writer.close()
+
     print("dispatch: PASS")
 
 

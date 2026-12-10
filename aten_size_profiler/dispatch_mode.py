@@ -173,6 +173,10 @@ class AtenSizeMode(TorchDispatchMode):
         self._op_selected: dict[str, bool] = {}
         self.crash_writer = crash_writer
         self.crash_collect_calls = crash_collect_calls
+        # Set while recording is off; the first call after it turns back on
+        # must synchronize before its record is written, so work queued
+        # outside the recording window cannot be blamed on this operator.
+        self._resync_on_enable = False
 
     @property
     def unmatched_ops(self) -> list[str]:
@@ -211,6 +215,8 @@ class AtenSizeMode(TorchDispatchMode):
         del types
         actual_kwargs = {} if kwargs is None else kwargs
         if not self.enabled:
+            if self.crash_writer is not None:
+                self._resync_on_enable = True
             return func(*args, **actual_kwargs)
 
         observe_rank_info()
@@ -263,6 +269,19 @@ class AtenSizeMode(TorchDispatchMode):
             and any(tensor.device.startswith("cuda") for tensor in inputs)
             and not _stream_capturing()
         )
+        if (
+            self._resync_on_enable
+            and writer.synced
+            and not _stream_capturing()
+        ):
+            # Recording was off, so whatever ran before this call left no
+            # record. Flush it now: a fault queued outside the recording
+            # window surfaces here, before any record names this operator.
+            # The header goes down first so the file survives that fault.
+            writer.prepare()
+            self._resync_on_enable = False
+            if torch.cuda.is_initialized():
+                torch.cuda.synchronize()
         if use_sync and self.ops:
             # Only selected operators reach this point; work queued by
             # skipped operators must finish first, or a crash in it would be

@@ -176,6 +176,10 @@ class CrashTraceWriter:
         # kept records: unsynced files are compacted from it, and a status
         # patch updates both the file and the ring entry.
         self._ring: list[_RingEntry] = []
+        # The newest record marked ``raised``. A record that threw must not
+        # be overwritten by whatever runs next (an exception caught higher up
+        # lets the run continue), so it is kept alongside the ring.
+        self._pinned: _RingEntry | None = None
         self._in_file_records = 0
         self._header_bytes = b""
         self._fd: int | None = None
@@ -229,6 +233,7 @@ class CrashTraceWriter:
         self._header_bytes = header_bytes
         self._opened_rank_info = rank_info
         self._ring = []
+        self._pinned = None
         self._in_file_records = 0
         self._generation += 1
         # Every rewrite of the call area starts after these exact bytes, so
@@ -296,16 +301,23 @@ class CrashTraceWriter:
 
     def _compact(self) -> None:
         """Rebuild the file as header plus the kept ring."""
+        entries = self._ring
+        if self._pinned is not None and not any(
+            entry is self._pinned for entry in entries
+        ):
+            # A raised record evicted by the ring still names the operator
+            # that threw, so it stays at the head of the file.
+            entries = [self._pinned, *entries]
         offset = len(self._header_bytes)
-        for entry in self._ring:
+        for entry in entries:
             entry.position = offset
             offset += len(entry.data)
         self._write_at(
-            b"".join([self._header_bytes, *(e.data for e in self._ring)]),
+            b"".join([self._header_bytes, *(e.data for e in entries)]),
             0,
             shrink=True,
         )
-        self._in_file_records = len(self._ring)
+        self._in_file_records = len(entries)
 
     def _entry_for_seq(self, seq: int) -> _RingEntry | None:
         prefix = _SEQ_PREFIX + str(seq).encode() + b","
@@ -316,6 +328,22 @@ class CrashTraceWriter:
         return None
 
     # -- public API --------------------------------------------------------
+
+    def prepare(self) -> None:
+        """Open the trace and write its header without recording a call.
+
+        Used before a boundary synchronization: if a fault queued outside the
+        recording window surfaces there, the file still exists and says the
+        trace was installed, instead of vanishing along with the process.
+        """
+        if not self.owns_file:
+            return
+        with self._lock:
+            self._sync_rank()
+            try:
+                self._ensure_open()
+            except OSError:
+                self.owns_file = False
 
     def write_before(
         self,
@@ -353,13 +381,20 @@ class CrashTraceWriter:
                     self._write_at(line, position, shrink=False)
                     return generation, seq, position + STATUS_OFFSET
                 if self.synced:
-                    # Ring of one: replace the previous call record.
-                    position = len(self._header_bytes)
+                    # Ring of one, plus the newest record that raised: the
+                    # operator that threw keeps its line even though the run
+                    # carried on afterwards.
+                    prefix = self._header_bytes
+                    kept = []
+                    if self._pinned is not None:
+                        kept.append(self._pinned)
+                        prefix += bytes(self._pinned.data)
+                    position = len(prefix)
                     self._write_at(
-                        self._header_bytes + line, 0, shrink=True
+                        prefix + line, 0, shrink=True
                     )
-                    self._ring = [_RingEntry(position, bytearray(line))]
-                    self._in_file_records = 1
+                    self._ring = kept + [_RingEntry(position, bytearray(line))]
+                    self._in_file_records = len(self._ring)
                     return generation, seq, position + STATUS_OFFSET
                 position = self._end_offset()
                 self._write_at(line, position, shrink=False)
@@ -407,6 +442,8 @@ class CrashTraceWriter:
                     encoded,
                     entry.position + STATUS_OFFSET,
                 )
+                if status == RAISED_STATUS:
+                    self._pinned = entry
             except OSError:
                 pass
 

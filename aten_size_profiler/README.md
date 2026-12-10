@@ -440,9 +440,9 @@ python -m aten_size_profiler.crash_convert trace.jsonl report.xlsx
 转换器只把 `done   ` 的记录计入报表，仍在 `running` 的算子视为崩溃点：
 它**不计入统计**，但会写入 metadata 的 `crashed_op`、`crashed_call_seq`、
 `crashed_iteration`、`crashed_thread`、`crashed_inputs` 字段，并把
-`trace_status` 置为 `crashed`、`iteration_complete` 置为 `false`。没有
-结束标记也没有 `running` 记录（例如被 SIGKILL）时 `trace_status` 为
-`unfinished`。转换器也能处理写到一半的残缺尾行。
+`trace_status` 置为 `crashed`、`iteration_complete` 置为 `false`。既没有
+结束标记也没有 `running` 记录（例如故障发生在记录窗口之外）时
+`trace_status` 为 `unfinished`。转换器也能处理写到一半的残缺尾行。
 
 并不是所有故障都会打崩进程：有些故障会变成一个正常的 Python 异常
 （例如 NVIDIA CUDA 上触发断言检查的算子，抛出 `torch.AcceleratorError`
@@ -453,7 +453,9 @@ python -m aten_size_profiler.crash_convert trace.jsonl report.xlsx
 `raised` 记录时，`trace_status` 为 `raised`，不会显示成容易误读的
 `complete`。一次 trace 里若同时出现 `raised` 和真正的 `crashed`，
 `trace_status` 以 `crashed` 为准，但 `raised_op` 等字段仍会保留最近一次
-`raised` 的信息，不会被覆盖丢失。
+`raised` 的信息，不会被覆盖丢失。同步模式平时只保留最近一条记录，但标记
+为 `raised` 的那条会单独保留：异常被上层接住、程序继续运行时，后续算子
+不会把它覆盖掉；转换报表里的 `trace_status` 也会是 `raised`。
 
 以上 `raised_*` 字段只有在开了崩溃模式时才可能出现（未开崩溃模式的算子
 不会被记录成 `raised`，走的是完全不同的代码路径），不影响 0.2.2 及更早
@@ -501,8 +503,17 @@ exit $rc
   记录但不加同步（`synced=false`）。
 - 同步模式每处理一个算子都会重写文件头之后的唯一一条记录，文件很小；
   不同步模式写满 128 条压缩到 64 条，文件上限约几十 KB。
-- 被内核直接杀掉（OOM killer、SIGKILL）时工具没有机会判断"崩在哪个
-  算子"，此时最后一条 `running` 记录只能是参考；`trace_status` 为
-  `unfinished`。
+- 被内核直接杀掉（OOM killer、SIGKILL）时留下的最后一条 `running` 记录与
+  真正的算子崩溃在文件上完全一样，`trace_status` 同样是 `crashed`；工具
+  无法区分，只能把它当作参考。
+- 同步关闭时，异步错误可能拖到进程退出阶段、结束标记已经写完之后才触发，
+  此时文件看起来是完整结束的，`trace_status` 为 `complete`，但作业其实
+  已经异常退出。这是关闭同步的已知取舍。
+- 设置了 `TARGET_ITER` 时，记录窗口之外的算子不进 trace。窗口之前启动的
+  异步错误会在窗口内第一个算子处暴露，工具会在写这条记录前先同步一次，
+  把错误挡在记录之外：此时 trace 只有头部，`trace_status` 为
+  `unfinished`，不会把这个算子误报成崩溃算子。
 - 只跟踪 `aten::` 算子；触发崩溃的若不是 ATen 算子（例如通信库内部），
-  最后一条 `running` 记录之后不再有记录，需要结合日志判断。
+  最后一条 `running` 记录之后不再有记录，需要结合日志判断。`torch.compile`
+  交给 Inductor 生成的 kernel 不在 ATen 层，崩溃模式看不到它，越界读甚至
+  可能被生成代码静默屏蔽而不触发任何错误。
