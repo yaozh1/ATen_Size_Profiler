@@ -26,11 +26,11 @@ from .runtime import (
     stop_profiler,
 )
 
-# Commands of this package read a trace that a previous run left behind.
-# Importing the package is what starts the profiler, and a started profiler
-# opens the same trace path when it exits, which would rewrite the crash site
-# as an empty run. These commands therefore never auto-start.
-_TOOL_MODULES = frozenset({"crash_convert", "crash_repro"})
+# crash_convert reads a trace that a previous run left behind. Importing the
+# package is what starts the profiler, and a started profiler opens the same
+# trace path when it exits, which would rewrite the crash site as an empty
+# run. The command therefore never auto-starts.
+_TOOL_MODULES = frozenset({"crash_convert"})
 
 
 def _runs_tool_module() -> bool:
